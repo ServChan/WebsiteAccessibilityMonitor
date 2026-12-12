@@ -10,7 +10,7 @@ use website_accessibility_monitor::monitor::mark_maintenance;
 use website_accessibility_monitor::tui::{self, UiProfile};
 use website_accessibility_monitor::{
     Checker, Config, WebsiteEntry, WebsiteResult, configured_sites, default_config,
-    load_existing_config, normalize_target_url, status_description, try_load_config,
+    load_existing_config, normalize_target_url, status_description,
 };
 
 fn usage() -> String {
@@ -319,7 +319,7 @@ fn install_service(options: Options) -> Result<ExitCode, String> {
 
     let daemon_options = daemon_options(&options);
     // Create a default config now, so the service does not start against a missing file.
-    try_load_config(&daemon_options.config_path)?;
+    website_accessibility_monitor::try_load_config(&daemon_options.config_path)?;
     let executable = std::env::current_exe()
         .map_err(|error| format!("не удалось определить путь программы: {error}"))?;
     let log_file = daemon_options
