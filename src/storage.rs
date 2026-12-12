@@ -245,17 +245,18 @@ pub async fn export_csv_async(
     }
 }
 
-fn uptime_capacity(config: &Config) -> usize {
-    configured_sites(config)
+fn uptime_limits(config: &Config) -> impl Fn(&str) -> usize {
+    let limits: HashMap<_, _> = configured_sites(config)
         .iter()
-        .map(|target| history_capacity(target.interval))
-        .max()
-        .unwrap_or_else(|| history_capacity(config.monitor_settings.interval))
+        .map(|target| (target.identity(), history_capacity(target.interval)))
+        .collect();
+    let fallback = history_capacity(config.monitor_settings.interval);
+    move |identity| limits.get(identity).copied().unwrap_or(fallback)
 }
 
 pub fn load_uptime_history(config: &Config, data_dir: &Path) -> HashMap<String, Vec<bool>> {
     let path = resolve_data_path(&config.uptime_history_path, data_dir);
-    let capacity = uptime_capacity(config);
+    let capacity = uptime_limits(config);
     let Ok(content) = fs::read_to_string(&path) else {
         return HashMap::new();
     };
@@ -269,7 +270,7 @@ pub fn load_uptime_history(config: &Config, data_dir: &Path) -> HashMap<String, 
     file.sites
         .into_iter()
         .map(|(url, data)| {
-            let start = data.history.len().saturating_sub(capacity);
+            let start = data.history.len().saturating_sub(capacity(&url));
             (url, data.history[start..].to_vec())
         })
         .collect()
@@ -282,12 +283,12 @@ pub fn save_uptime_history(
     data_dir: &Path,
 ) -> Result<(), String> {
     let path = resolve_data_path(&config.uptime_history_path, data_dir);
-    let capacity = uptime_capacity(config);
+    let capacity = uptime_limits(config);
     let now = Local::now().to_rfc3339();
     let sites = history
         .iter()
         .map(|(url, samples)| {
-            let start = samples.len().saturating_sub(capacity);
+            let start = samples.len().saturating_sub(capacity(url));
             let trimmed = samples[start..].to_vec();
             let checks_ok = trimmed.iter().filter(|sample| **sample).count();
             let last_status = trimmed

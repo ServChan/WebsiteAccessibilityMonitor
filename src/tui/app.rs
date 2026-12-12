@@ -562,7 +562,14 @@ impl App {
     ) -> Result<Self, String> {
         let (config, load_error) = match try_load_config(&config_path) {
             Ok(config) => (config, None),
-            Err(error) => (default_config(), Some(error)),
+            Err(error) => {
+                // A broken config is not a first run: do not contact example
+                // sites or replace the real history with their results on exit.
+                let mut empty = default_config();
+                empty.websites.clear();
+                empty.monitor_settings.uptime_enabled = false;
+                (empty, Some(error))
+            }
         };
         let (tx, rx) = mpsc::unbounded_channel();
         let mut app = Self {
@@ -593,7 +600,7 @@ impl App {
             app.log(
                 NoticeLevel::Error,
                 format!(
-                    "{error}. Работаю с настройками по умолчанию; изменения не сохраняются, пока файл не исправлен (Ctrl+R — перечитать)."
+                    "{error}. Проверки и сохранение отключены. Исправьте файл и нажмите Ctrl+R."
                 ),
             );
             app.set_toast("config.json повреждён: см. «События»", ToastKind::Error);
@@ -1100,7 +1107,7 @@ impl App {
         let mut config = self.config().clone();
         add_website(&mut config, &url);
         let saved = self.write_config(&config)?;
-        self.apply_config(saved, false);
+        self.apply_config(saved, false)?;
         self.selected = Some(url.clone());
         if !self.filter.is_empty() {
             self.filter.clear();
@@ -1133,9 +1140,7 @@ impl App {
             return Err("Сайт больше не найден в конфигурации.".into());
         }
         let saved = self.write_config(&config)?;
-        self.apply_config(saved, false);
-        // The verdict depends on the new text, so the site is re-checked right away.
-        self.monitor.reset_schedule();
+        self.apply_config(saved, false)?;
         let message = if text.trim().is_empty() {
             format!("Проверка текста отключена для {identity}")
         } else {
@@ -1162,8 +1167,11 @@ impl App {
             self.set_toast("Сайт уже удалён из конфигурации", ToastKind::Warning);
             return;
         }
-        match self.write_config(&config) {
-            Ok(saved) => self.apply_config(saved, false),
+        match self
+            .write_config(&config)
+            .and_then(|saved| self.apply_config(saved, false))
+        {
+            Ok(()) => {}
             Err(error) => {
                 self.set_toast(&error, ToastKind::Error);
                 self.log(NoticeLevel::Error, error);
@@ -1226,29 +1234,29 @@ impl App {
         save_config(config, &self.config_path)
     }
 
-    fn apply_config(&mut self, config: Config, reset_view: bool) {
+    fn apply_config(&mut self, config: Config, reset_view: bool) -> Result<(), String> {
+        self.monitor.set_config(config)?;
+        let config = self.monitor.config();
         if reset_view {
             self.sort_mode = SortMode::from_config(&config.monitor_settings.sorted);
         }
         self.theme = Theme::from_config(&config.color_theme);
         self.settings_draft = config.clone();
-        if let Err(error) = self.monitor.set_config(config) {
-            self.set_toast(&error, ToastKind::Error);
-            self.log(NoticeLevel::Error, error);
-        }
+        Ok(())
     }
 
     pub(crate) fn save_settings(&mut self) -> bool {
-        match self.write_config(&self.settings_draft) {
-            Ok(saved) => self.apply_config(saved, true),
+        match self
+            .write_config(&self.settings_draft)
+            .and_then(|saved| self.apply_config(saved, true))
+        {
+            Ok(()) => {}
             Err(error) => {
                 self.set_toast(&error, ToastKind::Error);
                 self.log(NoticeLevel::Error, error);
                 return false;
             }
         }
-        // New timeouts, proxy or diagnostics apply to every site, so all of them are re-checked.
-        self.monitor.reset_schedule();
         self.log(NoticeLevel::Info, "Настройки сохранены".into());
         self.set_toast(
             "Настройки сохранены. Сайты будут перепроверены с новыми параметрами.",
@@ -1265,11 +1273,11 @@ impl App {
             );
             return;
         }
-        match try_load_config(&self.config_path) {
-            Ok(config) => {
+        match crate::load_existing_config(&self.config_path)
+            .and_then(|config| self.apply_config(config, true))
+        {
+            Ok(()) => {
                 self.config_writable = true;
-                self.apply_config(config, true);
-                self.monitor.reset_schedule();
                 self.log(NoticeLevel::Info, "Конфигурация перечитана с диска".into());
                 self.set_toast(
                     "Конфигурация перечитана. Сайты будут перепроверены.",
@@ -1277,6 +1285,7 @@ impl App {
                 );
             }
             Err(error) => {
+                self.config_writable = false;
                 self.set_toast(
                     "Не удалось перечитать config.json: см. «События»",
                     ToastKind::Error,
@@ -1764,7 +1773,7 @@ pub(crate) mod tests {
         let (mut app, _directory) = test_app();
         let mut config = app.config().clone();
         config.webhooks.min_failures_before_alert = 2;
-        app.apply_config(config, false);
+        app.apply_config(config, false).unwrap();
 
         inject(&mut app, "https://a.example/", "TCP_TIMEOUT", 0);
         assert!(app.toast.is_none());
@@ -1909,8 +1918,26 @@ pub(crate) mod tests {
         .unwrap();
 
         assert!(!app.config_writable);
+        assert!(app.sites().is_empty());
+        let history = directory.path().join("uptime_history.json");
+        std::fs::write(&history, "existing data").unwrap();
+        app.monitor.save_history_now().unwrap();
+        assert_eq!(std::fs::read_to_string(&history).unwrap(), "existing data");
         assert!(app.add_site("https://new.example").is_err());
-        assert_eq!(std::fs::read_to_string(config_path).unwrap(), "{ broken");
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "{ broken");
+
+        save_config(&default_config(), &config_path).unwrap();
+        app.reload_config();
+        assert!(app.config_writable);
+        assert!(!app.sites().is_empty());
+        std::fs::write(&config_path, "{ broken again").unwrap();
+        app.reload_config();
+        assert!(!app.config_writable);
+        assert!(app.add_site("https://new.example").is_err());
+        assert_eq!(
+            std::fs::read_to_string(config_path).unwrap(),
+            "{ broken again"
+        );
     }
 
     #[tokio::test]

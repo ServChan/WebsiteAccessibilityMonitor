@@ -10,7 +10,7 @@ use website_accessibility_monitor::monitor::mark_maintenance;
 use website_accessibility_monitor::tui::{self, UiProfile};
 use website_accessibility_monitor::{
     Checker, Config, WebsiteEntry, WebsiteResult, configured_sites, default_config,
-    load_or_create_config, normalize_target_url, status_description,
+    load_existing_config, normalize_target_url, status_description, try_load_config,
 };
 
 fn usage() -> String {
@@ -81,7 +81,15 @@ fn parse_options() -> Result<Option<Options>, String> {
         let mut value = |name: &str| {
             arguments
                 .next()
+                .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
                 .ok_or_else(|| format!("после {name} требуется значение"))
+        };
+        let mut mode = |mode: Mode| -> Result<(), String> {
+            if options.mode != Mode::Interface && options.mode != mode {
+                return Err("нельзя сочетать разные режимы работы в одной команде".into());
+            }
+            options.mode = mode;
+            Ok(())
         };
         match argument.as_str() {
             "-h" | "--help" => {
@@ -94,12 +102,12 @@ fn parse_options() -> Result<Option<Options>, String> {
             }
             "--json" => options.json = true,
             "--lite" => options.lite = true,
-            "--once" => options.mode = Mode::Once,
+            "--once" => mode(Mode::Once)?,
             "--quiet" => options.quiet = true,
-            "--watch" => options.mode = Mode::Watch,
-            "--service" => options.mode = Mode::Service,
-            "--install-service" => options.mode = Mode::InstallService,
-            "--uninstall-service" => options.mode = Mode::UninstallService,
+            "--watch" => mode(Mode::Watch)?,
+            "--service" => mode(Mode::Service)?,
+            "--install-service" => mode(Mode::InstallService)?,
+            "--uninstall-service" => mode(Mode::UninstallService)?,
             "--config" => options.config_path = Some(PathBuf::from(value("--config")?)),
             "--log-file" => options.log_file = Some(PathBuf::from(value("--log-file")?)),
             "--metrics" => {
@@ -129,10 +137,15 @@ fn parse_options() -> Result<Option<Options>, String> {
     if options.mode != Mode::Once && !options.urls.is_empty() {
         return Err("адреса в командной строке поддерживаются только для одноразовой проверки; для фонового режима укажите их в config.json".into());
     }
-    if options.mode == Mode::Interface
-        && (options.quiet || options.metrics.is_some() || options.log_file.is_some())
+    if !matches!(
+        options.mode,
+        Mode::Watch | Mode::Service | Mode::InstallService
+    ) && (options.quiet || options.metrics.is_some() || options.log_file.is_some())
     {
-        return Err("--metrics, --quiet и --log-file работают только вместе с --watch".into());
+        return Err("--metrics, --quiet и --log-file предназначены для фонового режима".into());
+    }
+    if options.mode != Mode::Once && options.json {
+        return Err("--json работает только с одноразовой проверкой".into());
     }
     if options.mode != Mode::Interface && options.lite {
         return Err("--lite относится только к интерфейсу в терминале".into());
@@ -213,11 +226,11 @@ async fn check_all(config: Config) -> Result<Vec<WebsiteResult>, String> {
             })
         })
         .collect();
-    Ok(futures_util::future::join_all(tasks)
+    futures_util::future::join_all(tasks)
         .await
         .into_iter()
-        .flatten()
-        .collect())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Проверка сайта прервана: {error}"))
 }
 
 fn print_table(results: &[WebsiteResult]) {
@@ -242,16 +255,21 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 
 fn run_once(options: Options) -> Result<ExitCode, String> {
     let config = if options.urls.is_empty() {
-        load_or_create_config(&config_path(&options))
+        load_existing_config(&config_path(&options))?
     } else {
-        let mut config = default_config();
+        let mut config = match &options.config_path {
+            Some(path) => load_existing_config(path)?,
+            None => default_config(),
+        };
         config.websites = options
             .urls
             .iter()
             .map(|url| WebsiteEntry::new(url.as_str()))
             .collect();
         config.website_groups.clear();
-        config.monitor_settings.ping_enabled = false;
+        if options.config_path.is_none() {
+            config.monitor_settings.ping_enabled = false;
+        }
         config
     };
     if configured_sites(&config).is_empty() {
@@ -301,7 +319,7 @@ fn install_service(options: Options) -> Result<ExitCode, String> {
 
     let daemon_options = daemon_options(&options);
     // Create a default config now, so the service does not start against a missing file.
-    load_or_create_config(&daemon_options.config_path);
+    try_load_config(&daemon_options.config_path)?;
     let executable = std::env::current_exe()
         .map_err(|error| format!("не удалось определить путь программы: {error}"))?;
     let log_file = daemon_options

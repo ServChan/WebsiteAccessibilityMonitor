@@ -3,7 +3,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/ServChan/WebsiteAccessibilityMonitor/rust.yml?branch=main&style=flat-square&label=CI)](.github/workflows/rust.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-blue?style=flat-square)](README.md)
 [![Rust](https://img.shields.io/badge/Rust-1.88%2B-orange?style=flat-square&logo=rust)](Cargo.toml)
-[![Version](https://img.shields.io/badge/Version-2.2.0-purple?style=flat-square)](Cargo.toml)
+[![Version](https://img.shields.io/badge/Version-2.2.1-purple?style=flat-square)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 
 Console uptime monitor for HTTP/HTTPS resources: checks DNS, HTTP, the real TCP port, TLS and block-page stubs, and compares the direct path with a proxy route to tell outages from likely blocking.
@@ -22,7 +22,7 @@ Console uptime monitor for HTTP/HTTPS resources: checks DNS, HTTP, the real TCP 
 
 WAM — консольный монитор доступности HTTP/HTTPS-ресурсов. Он проверяет DNS, HTTP, фактический TCP-порт URL, TLS для HTTPS, известные страницы-заглушки и, при явной настройке, сравнивает прямой путь с HTTP/SOCKS-прокси.
 
-- Статус: активный, версия 2.2.0. Готовая сборка для Windows x64: [lts-server.com](https://lts-server.com/projects/website-accessibility-monitor).
+- Статус: активный, версия 2.2.1. Готовая сборка для Windows x64: [lts-server.com](https://lts-server.com/projects/website-accessibility-monitor).
 - Стек: Rust 2024 (MSRV 1.88), tokio, reqwest, ratatui/crossterm; на Windows — `windows-service`, `winping`.
 - Сборка из исходников: Rust 1.88+ (`rustup`), на Linux ещё OpenSSL dev-пакет (TLS через `native-tls`).
 
@@ -71,7 +71,7 @@ cargo build --release
 
 WAM is a console uptime monitor for HTTP/HTTPS resources. It checks DNS, HTTP, the actual TCP port of the URL, TLS for HTTPS and known block-page stubs; when `proxy_url` is set it compares the direct path with an HTTP/SOCKS proxy route.
 
-- Status: active, version 2.2.0. Ready-made Windows x64 build: [lts-server.com](https://lts-server.com/projects/website-accessibility-monitor).
+- Status: active, version 2.2.1. Ready-made Windows x64 build: [lts-server.com](https://lts-server.com/projects/website-accessibility-monitor).
 - Stack: Rust 2024 (MSRV 1.88), tokio, reqwest, ratatui/crossterm; on Windows `windows-service` and `winping`.
 - Building from source: Rust 1.88+ (`rustup`); on Linux also an OpenSSL development package (TLS uses `native-tls`).
 - The interface and console messages are in Russian; this README and the [guide](docs/USER_GUIDE_EN.md) cover them in English.
@@ -111,7 +111,7 @@ Main keys: `R` check now, `P` pause, `A` add a site, `D` delete (with confirmati
 
 `--lite` has the same features in a compact layout (no summary panel or side details) with less frequent redraws. Minimum window size is 50 × 14.
 
-A status is always labelled with text; colour only repeats it. Colours are set in `color_theme` (`Green`, `LightRed`, `#1e90ff` and so on); the `NO_COLOR` environment variable turns them off. If `config.json` is damaged, the app runs on defaults and refuses to save until the file is fixed.
+A status is always labelled with text; colour only repeats it. Colours are set in `color_theme` (`Green`, `LightRed`, `#1e90ff` and so on); the `NO_COLOR` environment variable turns them off. If `config.json` is damaged at startup, the interface opens without checking example sites or writing uptime history. Fix the file and press `Ctrl+R`. A failed reload keeps the last working settings and disables edits until a successful reload.
 
 Background mode, Windows service, Prometheus metrics, the config format and all statuses are covered in the [guide](docs/USER_GUIDE_EN.md).
 

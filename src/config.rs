@@ -187,6 +187,7 @@ fn sanitize_config(mut config: Config, defaults: &Config, report: bool) -> Confi
             return false;
         }
         let label = window.label();
+        let daily = window.days.is_empty();
         window.days.retain(|day| {
             let known = parse_weekday(day).is_some();
             if !known {
@@ -196,6 +197,12 @@ fn sanitize_config(mut config: Config, defaults: &Config, report: bool) -> Confi
             }
             known
         });
+        // An explicitly restricted window must never turn into a daily
+        // maintenance period merely because all day names were misspelled.
+        if !daily && window.days.is_empty() {
+            warn(format!("Окно обслуживания «{label}» пропущено: нет допустимых дней"));
+            return false;
+        }
         true
     });
 
@@ -207,13 +214,20 @@ fn sanitize_config(mut config: Config, defaults: &Config, report: bool) -> Confi
 /// `Err` means the file exists but cannot be used; it is left untouched so the user can fix
 /// it, and callers must not overwrite it with defaults.
 pub fn try_load_config(path: &Path) -> Result<Config, String> {
-    let defaults = default_config();
-    if !path.exists() {
-        if let Err(error) = save_config(&defaults, path) {
-            notice::error(error);
-        }
-        return Ok(defaults);
+    if !path.try_exists().map_err(|error| {
+        format!(
+            "Не удалось проверить существование {}: {error}",
+            path.display()
+        )
+    })? {
+        return save_config(&default_config(), path);
     }
+    load_existing_config(path)
+}
+
+/// A scheduled check or reload must not silently switch to example sites.
+pub fn load_existing_config(path: &Path) -> Result<Config, String> {
+    let defaults = default_config();
     let content = fs::read_to_string(path)
         .map_err(|error| format!("Не удалось прочитать {}: {error}", path.display()))?;
     // Notepad on older Windows saves UTF-8 with a BOM, which serde_json rejects.
@@ -417,15 +431,19 @@ mod tests {
             &path,
             r#"{"websites": ["https://example.com"], "maintenance_windows": [
                 {"start": "02:00", "end": "03:00", "days": ["пн", "someday"]},
-                {"start": "25:00", "end": "03:00"}
+                {"start": "25:00", "end": "03:00"},
+                {"start": "00:00", "end": "00:00", "days": ["not-a-day"]},
+                {"start": "04:00", "end": "05:00", "days": []}
             ]}"#,
         )
         .unwrap();
 
         let config = load_or_create_config(&path);
 
-        assert_eq!(config.maintenance_windows.len(), 1);
+        assert_eq!(config.maintenance_windows.len(), 2);
         assert_eq!(config.maintenance_windows[0].days, vec!["пн".to_string()]);
+        assert_eq!(config.maintenance_windows[1].start, "04:00");
+        assert!(config.maintenance_windows[1].days.is_empty());
     }
 
     #[test]

@@ -24,6 +24,10 @@ A one-shot check for a scheduler, CI or PowerShell:
 
 To check the targets from `config.json` in the current folder, use `wam --once`. The scheme is optional: `example.com` is checked as `https://example.com/`. Exit code `0` means all targets are `OK`/`WARN`, `2` means some are down, `1` is a startup error such as an invalid URL. `--config PATH` selects another config file.
 
+Without explicit URLs, `--once` requires a readable, valid configuration file.
+If the file is missing or damaged, the program exits with code `1` instead of checking example sites.
+When URLs and `--config` are both provided, the file supplies the global settings and the command line supplies the targets.
+
 Run `wam` without arguments for the interface; its `config.json` is created next to the executable on first start.
 
 ## Background Mode, Service and Metrics

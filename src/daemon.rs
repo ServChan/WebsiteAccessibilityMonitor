@@ -15,7 +15,9 @@ use tokio::sync::mpsc;
 
 use crate::metrics::{self, Snapshot};
 use crate::monitor::{Monitor, MonitorEvent, plural};
-use crate::{NoticeLevel, rotate_log_if_needed, set_notice_sink, try_load_config};
+use crate::{
+    NoticeLevel, load_existing_config, rotate_log_if_needed, set_notice_sink, try_load_config,
+};
 
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
@@ -162,11 +164,10 @@ pub async fn run(
                 let stamp = modified(&options.config_path);
                 if stamp != config_stamp {
                     config_stamp = stamp;
-                    match try_load_config(&options.config_path) {
-                        Ok(config) => {
-                            if let Err(error) = monitor.set_config(config) {
-                                log.write(NoticeLevel::Error, &error);
-                            }
+                    match load_existing_config(&options.config_path)
+                        .and_then(|config| monitor.set_config(config))
+                    {
+                        Ok(()) => {
                             log.write(
                                 NoticeLevel::Info,
                                 &format!(

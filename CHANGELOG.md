@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.1 — 2026-12
+
+- **Проверки / Checks:** `--once` не подставляет примеры при ошибке чтения конфигурации. Явные адреса с `--config` используют настройки из файла. / `--once` fails on unreadable configuration instead of checking sample sites. Explicit targets respect `--config` settings.
+- **Перезагрузка / Reload:** при ошибке сохраняются рабочие настройки. Интерфейс не перезаписывает историю при старте с поврежденным файлом. / A failed reload keeps working settings. The UI preserves history on startup with a damaged file.
+- **История / History:** учитываются интервалы каждой группы, устаревшие результаты после смены настроек отбрасываются. / History now uses each group's interval and ignores pending results after a configuration change.
+
 ## 2.2.0 — 2026-11
 
 - **Одна программа / One program:** `SiteMonitor`, `SiteMonitorLite` и `website_accessibility_monitor` объединены в `wam`: без параметров открывается интерфейс, `--lite` включает компактный вид, `--once` проверяет цели из `config.json` один раз. `Start.bat` и `StartLite.bat` удалены. / The three programs are merged into `wam`: no arguments open the interface, `--lite` selects the compact view, `--once` runs a single check of the `config.json` targets. The `.bat` launchers are gone.

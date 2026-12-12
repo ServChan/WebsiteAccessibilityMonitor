@@ -184,7 +184,9 @@ pub struct Monitor {
     results: HashMap<String, WebsiteResult>,
     checked_at: HashMap<String, DateTime<Local>>,
     uptime_history: HashMap<String, Vec<bool>>,
-    history_capacity: usize,
+    // A scan uses a snapshot of the configuration. Discard its remaining
+    // messages on reload, but wait for Finished before launching another.
+    scan_obsolete: bool,
     last_checked: HashMap<String, Instant>,
     cycle_results: Vec<WebsiteResult>,
     alerts: HashMap<String, AlertState>,
@@ -211,7 +213,7 @@ impl Monitor {
             results: HashMap::new(),
             checked_at: HashMap::new(),
             uptime_history,
-            history_capacity: 1,
+            scan_obsolete: false,
             last_checked: HashMap::new(),
             cycle_results: Vec::new(),
             alerts: HashMap::new(),
@@ -231,27 +233,28 @@ impl Monitor {
         &self.data_dir
     }
 
-    /// Applies a new configuration. State of sites that remain configured is kept. On a
-    /// client error the configuration is still applied with the previous clients.
+    /// Build clients before changing any state, so a failed reload retains
+    /// the previous configuration, transport and history as one unit.
     pub fn set_config(&mut self, config: Config) -> Result<(), String> {
-        let clients =
-            Checker::new(&config).and_then(|checker| Ok((checker, webhook_client(&config)?)));
-        let outcome = match clients {
-            Ok((checker, webhook_client)) => {
-                self.checker = checker;
-                self.webhook_client = webhook_client;
-                Ok(())
-            }
-            Err(error) => Err(error),
-        };
+        let checker = Checker::new(&config)?;
+        let webhook_client = webhook_client(&config)?;
+        self.checker = checker;
+        self.webhook_client = webhook_client;
         if !config.monitor_settings.uptime_enabled {
             self.uptime_history.clear();
-        } else if self.uptime_history.is_empty() {
+        } else if !self.config.monitor_settings.uptime_enabled
+            || self.config.uptime_history_path != config.uptime_history_path
+        {
             self.uptime_history = load_uptime_history(&config, &self.data_dir);
+        }
+        if self.scan.is_some() {
+            self.scan_obsolete = true;
+            self.cycle_results.clear();
         }
         self.config = config;
         self.rebuild_sites();
-        outcome
+        self.reset_schedule();
+        Ok(())
     }
 
     /// Makes every site due immediately.
@@ -267,12 +270,14 @@ impl Monitor {
                 target,
             })
             .collect();
-        self.history_capacity = self
-            .sites
-            .iter()
-            .map(|site| history_capacity(site.target.interval))
-            .max()
-            .unwrap_or(1);
+        for site in &self.sites {
+            if let Some(history) = self.uptime_history.get_mut(&site.identity) {
+                let excess = history
+                    .len()
+                    .saturating_sub(history_capacity(site.target.interval));
+                history.drain(..excess);
+            }
+        }
         let known: HashSet<String> = self
             .sites
             .iter()
@@ -444,10 +449,13 @@ impl Monitor {
         if let Some(scan) = &mut self.scan {
             scan.done += 1;
         }
-        // The site may have been removed while its check was in flight.
-        if !self.sites.iter().any(|site| site.identity == identity) {
+        if self.scan_obsolete {
             return Vec::new();
         }
+        let Some(site) = self.sites.iter().find(|site| site.identity == identity) else {
+            return Vec::new();
+        };
+        let capacity = history_capacity(site.target.interval);
         let now = Local::now();
         let in_maintenance = mark_maintenance(&self.config, &mut result, now);
         self.last_checked.insert(identity.clone(), started);
@@ -462,7 +470,7 @@ impl Monitor {
         let mut events = Vec::new();
         // Planned downtime neither counts against uptime nor raises alerts.
         if !in_maintenance {
-            self.record_uptime(&identity, result.is_available());
+            self.record_uptime(&identity, result.is_available(), capacity);
             events.extend(self.handle_alert(&identity, &result));
         }
         let previous = self.results.insert(identity, result.clone());
@@ -475,6 +483,9 @@ impl Monitor {
 
     fn finish_scan(&mut self) -> Option<MonitorEvent> {
         let scan = self.scan.take()?;
+        if std::mem::take(&mut self.scan_obsolete) {
+            return None;
+        }
         let cycle = CycleSummary {
             finished_at: Local::now(),
             duration: scan.started.elapsed(),
@@ -532,14 +543,14 @@ impl Monitor {
         }
     }
 
-    fn record_uptime(&mut self, identity: &str, available: bool) {
+    fn record_uptime(&mut self, identity: &str, available: bool, capacity: usize) {
         if !self.config.monitor_settings.uptime_enabled {
             return;
         }
         let history = self.uptime_history.entry(identity.to_string()).or_default();
         history.push(available);
-        if history.len() > self.history_capacity {
-            let excess = history.len() - self.history_capacity;
+        if history.len() > capacity {
+            let excess = history.len() - capacity;
             history.drain(..excess);
         }
     }
@@ -721,6 +732,60 @@ mod tests {
         assert_eq!(stored.health(), Health::Warning);
         assert!(monitor.uptime("https://a.example/").is_empty());
         assert_eq!(monitor.summary().maintenance, 1);
+    }
+
+    #[tokio::test]
+    async fn reload_ignores_old_results_even_if_the_url_is_unchanged() {
+        let url = "https://a.example/";
+        let (mut monitor, _directory) = monitor(&[url]);
+        monitor.scan = Some(ScanProgress {
+            done: 0,
+            total: 1,
+            started: Instant::now(),
+            manual: false,
+        });
+        let mut config = monitor.config().clone();
+        config.websites[0].expect_text = "new".into();
+        monitor.set_config(config).unwrap();
+        assert!(feed(&mut monitor, url, "CONTENT_MISMATCH").is_empty());
+        assert!(monitor.handle(ScanMessage::Finished).is_empty());
+        assert!(monitor.result(url).is_none());
+        assert!(monitor.uptime(url).is_empty());
+        assert!(monitor.scan().is_none());
+        assert!(monitor.next_due().is_zero());
+        feed(&mut monitor, url, "OK");
+        assert_eq!(monitor.uptime(url), &[true]);
+    }
+
+    #[tokio::test]
+    async fn uptime_retention_uses_each_groups_interval_on_disk_and_in_memory() {
+        let url = "https://a.example/";
+        let (mut monitor, directory) = monitor(&[url]);
+        let mut config = monitor.config().clone();
+        config.monitor_settings.interval = 43_200;
+        config.website_groups.push(crate::WebsiteGroup {
+            name: "fast".into(),
+            interval: 60,
+            sites: vec![url.into()],
+        });
+        monitor.set_config(config.clone()).unwrap();
+        let fast = crate::target_identity("fast", url);
+        for state in ["TCP_TIMEOUT", "OK", "OK"] {
+            feed(&mut monitor, url, state);
+            feed(&mut monitor, &fast, state);
+        }
+        assert_eq!(monitor.uptime(url), &[true, true]);
+        assert_eq!(monitor.uptime(&fast), &[false, true, true]);
+        monitor.save_history_now().unwrap();
+        config.monitor_settings.interval = 86_400;
+        let loaded = load_uptime_history(&config, directory.path());
+        assert_eq!(loaded[url], [true]);
+        assert_eq!(loaded[&fast], [false, true, true]);
+        monitor.set_config(config.clone()).unwrap();
+        assert_eq!(monitor.uptime(url), &[true]);
+        config.uptime_history_path = "new-history.json".into();
+        monitor.set_config(config).unwrap();
+        assert!(monitor.uptime(url).is_empty());
     }
 
     #[tokio::test]
